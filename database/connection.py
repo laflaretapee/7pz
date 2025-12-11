@@ -1,22 +1,78 @@
-from sqlmodel import SQLModel, Session, create_engine
+from typing import Any, List, Optional
+
+from beanie import PydanticObjectId, init_beanie
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel
+from pydantic_settings import BaseSettings
 
 from models.events import Event
+from models.users import User
 
-database_file = "planner.db"
 
-database_connection_string = f"sqlite:///{database_file}"
+class Settings(BaseSettings):
+    DATABASE_URL: Optional[str] = None
 
-connect_args = {"check_same_thread": False}
+    class Config:
+        env_file = ".env"
 
-engine_url = create_engine(
-  database_connection_string,
-  echo=True,
-  connect_args=connect_args
-)
 
-def conn() -> None:
-  SQLModel.metadata.create_all(engine_url)
+async def initialize_database() -> None:
+    """
+    Инициализация подключения к MongoDB и моделей Beanie.
+    """
+    settings = Settings()
+    if not settings.DATABASE_URL:
+        raise ValueError("DATABASE_URL is not set in .env file")
 
-def get_session():
-  with Session(engine_url) as session:
-    yield session
+    client = AsyncIOMotorClient(settings.DATABASE_URL)
+
+    await init_beanie(
+        database=client.get_default_database(),
+        document_models=[Event, User],
+    )
+
+
+class Database:
+    """
+    Универсальный класс-обёртка над моделями Beanie для CRUD-операций.
+    """
+
+    def __init__(self, model):
+        self.model = model
+
+    async def save(self, document) -> None:
+        await document.create()
+        return
+
+    async def get(self, id: PydanticObjectId) -> Any:
+        doc = await self.model.get(id)
+        if doc:
+            return doc
+        return None
+
+    async def get_all(self) -> List[Any]:
+        docs = await self.model.find_all().to_list()
+        return docs
+
+    async def update(self, id: PydanticObjectId, body: BaseModel) -> Any:
+        des_body = body.dict()
+        des_body = {k: v for k, v in des_body.items() if v is not None}
+
+        update_query = {
+            "$set": {field: value for field, value in des_body.items()}
+        }
+
+        doc = await self.get(id)
+        if not doc:
+            return None
+
+        await doc.update(update_query)
+        return doc
+
+    async def delete(self, id: PydanticObjectId) -> bool:
+        doc = await self.get(id)
+        if not doc:
+            return False
+
+        await doc.delete()
+        return True
